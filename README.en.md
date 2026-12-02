@@ -159,4 +159,4 @@ m plugin --json
 
 ## License
 
-MIT
+Apache-2.0
