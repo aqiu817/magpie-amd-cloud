@@ -15,6 +15,7 @@ import {
 import { usageToMagpie } from "../lib/usage.mjs"
 import {
   recordCost,
+  recordServerQuotaFromHeaders,
   spentFor,
   costOfResponse,
   costOfStreamText,
@@ -641,6 +642,141 @@ test("recordCost accumulates per account and estimateWindow shapes the usage pay
     assert.match(est.note, /Qwen3\.8-27B/)
     // 未记录的账号：无窗口
     assert.deepEqual(estimateWindow("never-seen").windows, [])
+  } finally {
+    setLedgerDir(null)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("server quota headers take priority over the local estimate", () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
+  try {
+    setLedgerDir(dir)
+    const acct = "test-acct-2"
+    // 先有本地累计，再落服务端真值——真值应接管窗口
+    recordCost(acct, "Qwen3.8-27B", 0.000002205)
+    const headers = new Headers({
+      "x-ratelimit-limit-user-budget-usd": "10.000000",
+      "x-ratelimit-used-user-budget-usd": "0.000025",
+      "x-ratelimit-remaining-user-budget-usd": "9.999975",
+      "x-ratelimit-reset-user-budget-usd": "1797139178",
+    })
+    assert.equal(recordServerQuotaFromHeaders(acct, headers), true)
+
+    const est = estimateWindow(acct)
+    assert.equal(est.windows.length, 1)
+    const w = est.windows[0]
+    assert.equal(w.name, "官方剩余（30 天周期总量）")
+    assert.equal(w.display, "9.999975 / 10 pts 剩余")
+    assert.equal(w.amount, 9.999975)
+    assert.equal(w.limit, 10)
+    assert.equal(w.unit, "pts")
+    assert.equal(w.used, 0.00025)
+    assert.match(est.note, /官方剩余/)
+    assert.match(est.note, /x-ratelimit/)
+    assert.match(est.note, /本地预估/)
+    // 1797139178 → 2026-12-13 05:19 UTC（本地时区显示为 13:19，是 11-13 签发 + 30 天）
+    assert.match(est.note, /2026-12-13 05:19 UTC/)
+  } finally {
+    setLedgerDir(null)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("recordServerQuotaFromHeaders rejects missing or invalid header sets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
+  try {
+    setLedgerDir(dir)
+    const acct = "test-acct-3"
+    assert.equal(recordServerQuotaFromHeaders(acct, new Headers()), false)
+    assert.equal(
+      recordServerQuotaFromHeaders(acct, new Headers({ "x-ratelimit-limit-user-budget-usd": "10" })),
+      false,
+    )
+    assert.equal(
+      recordServerQuotaFromHeaders(
+        acct,
+        new Headers({
+          "x-ratelimit-limit-user-budget-usd": "10",
+          "x-ratelimit-remaining-user-budget-usd": "junk",
+        }),
+      ),
+      false,
+    )
+    // used 缺席时可用 limit-remaining 推
+    assert.equal(
+      recordServerQuotaFromHeaders(
+        acct,
+        new Headers({
+          "x-ratelimit-limit-user-budget-usd": "10",
+          "x-ratelimit-remaining-user-budget-usd": "7.5",
+        }),
+      ),
+      true,
+    )
+    const s = spentFor(acct)
+    assert.equal(s.serverLimit, 10)
+    assert.equal(s.serverRemaining, 7.5)
+    // used 头缺席：原始数据不推 used，展示层（estimateWindow）用 limit-remaining 推
+    assert.equal(s.serverUsed, undefined)
+    // 无 Headers 对象（老宿主/异常形状）：静默跳过
+    assert.equal(recordServerQuotaFromHeaders(acct, null), false)
+    assert.equal(recordServerQuotaFromHeaders(acct, {}), false)
+  } finally {
+    setLedgerDir(null)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("labFetch records server quota headers for streaming and non-streaming responses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
+  try {
+    setLedgerDir(dir)
+    const quotaHeaders = {
+      "x-ratelimit-limit-user-budget-usd": "10.000000",
+      "x-ratelimit-used-user-budget-usd": "0.000005",
+      "x-ratelimit-remaining-user-budget-usd": "9.999995",
+    }
+    const originalFetch = globalThis.fetch
+    const sseBody = [
+      'data: {"choices":[{"delta":{"content":"he"}}]}',
+      "",
+      'data: {"choices":[],"usage":{"prompt_tokens":53,"completion_tokens":5,"cost":2.205e-6}}',
+      "",
+      "data: [DONE]",
+      "",
+    ].join("\n")
+    let calls = 0
+    globalThis.fetch = async (url, init) => {
+      calls++
+      const h = { "content-type": calls === 1 ? "text/event-stream" : "application/json", ...quotaHeaders }
+      if (calls === 1) {
+        return new Response(sseBody, { status: 200, headers: h })
+      }
+      return Response.json(
+        { choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 12, completion_tokens: 4, cost: 7e-7 } },
+        { status: 200, headers: h },
+      )
+    }
+    try {
+      const { AmdCloudLabPlugin } = await import("../index.mjs")
+      const hooks = await AmdCloudLabPlugin()
+      const { loader } = hooks.auth
+      const auth = { type: "api", key: "quota-headers-key" }
+      const l = await loader(async () => auth)
+      const req = (body) => new Request("https://api.tokenlab.amd.com/v1/chat/completions", { method: "POST", body })
+      // 流式：头立刻记，cost 由后台 reader 稍后补
+      const streamRes = await l.fetch(req('{"model":"Qwen3.8-27B"}'), {})
+      await streamRes.text()
+      assert.equal(spentFor("quota-headers-key").serverRemaining, 9.999995)
+      // 非流式：头 + cost 都记
+      await l.fetch(req('{"model":"MiniCPM5-2B"}'), {})
+      assert.equal(spentFor("quota-headers-key").serverRemaining, 9.999995)
+      assert.equal(spentFor("quota-headers-key").serverUsed, 0.000005)
+      assert.equal(calls, 2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   } finally {
     setLedgerDir(null)
     rmSync(dir, { recursive: true, force: true })

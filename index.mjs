@@ -25,7 +25,7 @@ import {
 } from "./lib/platform.mjs"
 import { FALLBACK_MODELS, LAB_FALLBACK_MODELS, catalogToModels } from "./lib/catalog.mjs"
 import { usageToMagpie } from "./lib/usage.mjs"
-import { recordCost, estimateWindow, setLedgerDir, costOfResponse, costOfStreamText } from "./lib/points.mjs"
+import { recordCost, recordServerQuotaFromHeaders, estimateWindow, setLedgerDir, costOfResponse, costOfStreamText } from "./lib/points.mjs"
 
 // 官方限流：每密钥 30 RPM / 8 并发（国内站文档）；账号 20 RPM。两站共用口径。
 const MAX_CONCURRENCY = 8
@@ -37,9 +37,11 @@ function retryDelay(header, now) {
   return Number.isFinite(delay) ? Math.max(MODEL_REFRESH_MS, delay) : MODEL_REFRESH_MS
 }
 
-// lab 的 fetch：透传请求，并从响应里抓 usage.cost（TokenLab 自报的 points 消耗，
-// 非标字段）按账号持久化累计——magpie 网关不认识该字段，插件自己记账给 usage 钩子用。
-// 流式响应的 usage 在最后一个 chunk，后台 reader 逐块累计缓冲后提取（不阻塞主流）。
+// lab 的 fetch：透传请求，并从响应里抓两类记账数据——
+// ① 响应头 x-ratelimit-*-user-budget-usd（服务端真值：含装插件前消耗的实时剩余 pts，
+//    头在响应开始时就到，流式/非流式都有）；
+// ② usage.cost（TokenLab 自报的本次消耗，非标字段；magpie 网关不认识，插件自己累计
+//    做本地预估，流式的在最后一个 chunk，后台 reader 扫描，不阻塞主流）。
 function labFetch(key) {
   return async function fetch(input, init) {
     const headers = new Headers(init?.headers)
@@ -48,8 +50,11 @@ function labFetch(key) {
     // 直接写 fetch() 会递归调用自己（真机实测栈溢出 502）
     const res = await globalThis.fetch(input, { ...init, headers })
     try {
-      const url = String(input)
+      // input 可能是字符串 URL 也可能是 Request 对象（Request 有 .url）
+      const url = typeof input === "string" ? input : input?.url ?? String(input)
       if (res.ok && url.includes("/chat/completions")) {
+        // 服务端真值先行：无论流式与否，头此刻已完整可用。
+        recordServerQuotaFromHeaders(key, res.headers)
         const model = (() => {
           try {
             return JSON.parse(String(init?.body)).model

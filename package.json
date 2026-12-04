@@ -1,6 +1,6 @@
 {
   "name": "magpie-amd-cloud",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OpenCode provider plugin: AMD Radeon Cloud (AMD GPU Cloud) free shared Model APIs for magpie",
   "type": "module",
   "main": "./index.mjs",
@@ -40,5 +40,8 @@
       "en": "Use AMD Radeon Cloud and TokenLab models with API key sign-in, live catalogs, rolling quota and local point estimates.",
       "zh": "用 API Key 接入 AMD Radeon Cloud 与 TokenLab：动态模型目录、直连对话、滚动额度与本地积分预估。"
     }
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
   }
 }
