@@ -222,8 +222,8 @@ export const AmdCloudLabPlugin = makePlugin({
   keyPlaceholder: "tl-…",
   makeFetch: labFetch,
   // 国际站没有用量端点（/v1/usage 404）；points 是 30 天周期总量（非每日重置）。
-  // 窗口给「本地预估已用」：插件从每次响应的 usage.cost 自行累计（进程内），
-  // 与个人页的实际余额对不上属预期——精确值与续期都在个人页操作。
+  // 窗口优先服务端真值（响应头 x-ratelimit，含装插件前消耗）；本地预估是对账参考。
+  // 用量已经官方显示，error 里只保留网页专属的事：续期与逐笔明细（Points history）。
   async usage(getAuth) {
     const auth = await getAuth()
     if (auth?.type !== "api") {
@@ -232,7 +232,7 @@ export const AmdCloudLabPlugin = makePlugin({
     const est = estimateWindow(auth.key ?? auth.accountId ?? "default")
     return {
       ...est,
-      error: `Points（30 天周期总量）与实际用量、续期请到个人页：${LAB_PROFILE_URL}`,
+      error: `Points（30 天周期总量）续期与逐笔明细请到个人页：${LAB_PROFILE_URL}`,
     }
   },
 })
