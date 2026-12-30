@@ -672,11 +672,33 @@ test("server quota headers take priority over the local estimate", () => {
     assert.equal(w.limit, 10)
     assert.equal(w.unit, "pts")
     assert.equal(w.used, 0.00025)
+    // 响应头里的周期重置时刻（秒）→ 窗口 resetsAt（毫秒），此前只写进 note 文案
+    assert.equal(w.resetsAt, 1797139178 * 1000)
     assert.match(est.note, /官方剩余/)
     assert.match(est.note, /x-ratelimit/)
     assert.match(est.note, /本地预估/)
     // 1797139178 → 2026-12-13 05:19 UTC（本地时区显示为 13:19，是 11-13 签发 + 30 天）
     assert.match(est.note, /2026-12-13 05:19 UTC/)
+  } finally {
+    setLedgerDir(null)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("estimateWindow omits resetsAt when the server reset header is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
+  try {
+    setLedgerDir(dir)
+    const acct = "test-acct-no-reset"
+    const headers = new Headers({
+      "x-ratelimit-limit-user-budget-usd": "10.000000",
+      "x-ratelimit-remaining-user-budget-usd": "9.5",
+    })
+    assert.equal(recordServerQuotaFromHeaders(acct, headers), true)
+    const w = estimateWindow(acct).windows[0]
+    assert.equal(w.name, "官方剩余（30 天周期总量）")
+    // 没抓到重置头就不上报 resetsAt，不编造周期重置时间
+    assert.equal("resetsAt" in w, false)
   } finally {
     setLedgerDir(null)
     rmSync(dir, { recursive: true, force: true })

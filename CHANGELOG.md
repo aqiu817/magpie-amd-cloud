@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 - 2026-12-31
+
+- TokenLab quota window (`官方剩余（30 天周期总量）`) now carries `resetsAt` (ms) whenever the server's `x-ratelimit-reset-user-budget-usd` header has been captured. The reset time was previously only mentioned in the note text, so hosts that render a percent window could not show the period reset. When the header is absent `resetsAt` is omitted.
+
 ## 0.1.1 - 2026-12-04
 
 - International site (TokenLab): capture the server-side rate-limit headers (`x-ratelimit-*-user-budget-usd`) from every chat response — streaming and non-streaming — and persist them per account. The quota window now shows the **official remaining points** (includes usage made before the plugin was installed) with the period reset time; the local `usage.cost` estimate stays as a cross-check in the description.
