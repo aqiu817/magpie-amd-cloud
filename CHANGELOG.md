@@ -3,6 +3,7 @@
 ## 0.1.2 - 2026-12-31
 
 - TokenLab quota window (`官方剩余（30 天周期总量）`) now carries `resetsAt` (ms) whenever the server's `x-ratelimit-reset-user-budget-usd` header has been captured. The reset time was previously only mentioned in the note text, so hosts that render a percent window could not show the period reset. When the header is absent `resetsAt` is omitted.
+- TokenLab `usage()` now includes the profile-page guidance as `usage.error` only when there is no quota window to show (no captured server headers and no local `usage.cost` accumulation). When a window is available the `error` field is omitted, so hosts that short-circuit on `usage.error` render the points window instead of an error banner.
 
 ## 0.1.1 - 2026-12-04
 

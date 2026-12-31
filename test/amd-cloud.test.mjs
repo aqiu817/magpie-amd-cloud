@@ -750,6 +750,53 @@ test("recordServerQuotaFromHeaders rejects missing or invalid header sets", () =
   }
 })
 
+test("lab usage reports the profile error only when no quota window is available", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
+  try {
+    setLedgerDir(dir)
+    const hooks = await AmdCloudLabPlugin()
+    const key = "usage-error-key"
+    const getAuth = async () => ({ type: "api", key })
+
+    // 无服务端真值、无本地累计：没有可显示窗口，才返回个人页指引
+    const empty = await hooks.auth.usage(getAuth)
+    assert.equal(empty.plan, "AMD Cloud Lab")
+    assert.deepEqual(empty.windows, [])
+    assert.match(empty.error, /notebooks\.amd\.com\/profile/)
+
+    // 只有本地预估累计：已有窗口，不再附带 error（宿主不会把卡片短路成红框）
+    recordCost(key, "Qwen3.8-27B", 0.000002415)
+    const local = await hooks.auth.usage(getAuth)
+    assert.equal(local.windows.length, 1)
+    assert.equal(local.windows[0].name, "本地预估已用（30 天 10 pts）")
+    assert.equal(local.error, undefined)
+    assert.equal("error" in local, false)
+
+    // 服务端响应头真值：窗口照常返回，PR #3 的 resetsAt 映射保留，且不带 error
+    recordServerQuotaFromHeaders(
+      key,
+      new Headers({
+        "x-ratelimit-limit-user-budget-usd": "10.000000",
+        "x-ratelimit-used-user-budget-usd": "0.000025",
+        "x-ratelimit-remaining-user-budget-usd": "9.999975",
+        "x-ratelimit-reset-user-budget-usd": "1797139178",
+      }),
+    )
+    const server = await hooks.auth.usage(getAuth)
+    assert.equal(server.plan, "AMD Cloud Lab")
+    assert.equal(server.windows.length, 1)
+    assert.equal(server.windows[0].name, "官方剩余（30 天周期总量）")
+    assert.equal(server.windows[0].display, "9.999975 / 10 pts 剩余")
+    assert.equal(server.windows[0].resetsAt, 1797139178 * 1000)
+    assert.equal(server.error, undefined)
+    assert.equal("error" in server, false)
+    assert.match(server.note, /官方剩余/)
+  } finally {
+    setLedgerDir(null)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("labFetch records server quota headers for streaming and non-streaming responses", async () => {
   const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
   try {

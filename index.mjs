@@ -230,9 +230,11 @@ export const AmdCloudLabPlugin = makePlugin({
       return { plan: "AMD Cloud Lab", error: "尚未登录 AMD Cloud Lab", windows: [] }
     }
     const est = estimateWindow(auth.key ?? auth.accountId ?? "default")
-    return {
-      ...est,
-      error: `Points（30 天周期总量）续期与逐笔明细请到个人页：${LAB_PROFILE_URL}`,
+    // 宿主遇到 usage.error 会直接短路成红框，即使 windows 已有值也不渲染。
+    // 仅在无可显示窗口时给出个人页指引；有窗口时展示 Points 数值。
+    if (!est.windows?.length) {
+      return { ...est, error: `Points（30 天周期总量）续期与逐笔明细请到个人页：${LAB_PROFILE_URL}` }
     }
+    return est
   },
 })
