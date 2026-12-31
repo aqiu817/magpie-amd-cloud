@@ -554,6 +554,39 @@ test("usageToMagpie falls back to epoch reset when ISO missing", () => {
   assert.equal(w.resetsAt, 1793613873 * 1000)
 })
 
+test("usageToMagpie fills the next local midnight when a calendar-day response has no reset instant", () => {
+  const now = Date.parse("2027-01-01T02:50:00+08:00")
+  const u = usageToMagpie(
+    {
+      ...LIVE_USAGE_OK,
+      daily_reset_timezone: "Asia/Shanghai",
+      daily_reset_at: null,
+      daily_reset_epoch: null,
+      period_started_at: null,
+      period_duration_value: 1,
+      period_duration_unit: "day",
+      window_hours: 24,
+    },
+    now,
+  )
+  const w = u.windows[0]
+  assert.equal(w.resetsAt, Date.parse("2027-01-02T00:00:00+08:00"))
+  assert.equal(w.span, 86400)
+  assert.equal(w.used, 0.4)
+})
+
+test("usageToMagpie prefers the server-provided reset instant on calendar-day windows", () => {
+  const w = usageToMagpie({
+    ...LIVE_USAGE_OK,
+    daily_reset_timezone: "Asia/Shanghai",
+    daily_reset_at: "2027-01-02T00:00:00+08:00",
+    daily_reset_epoch: 1798732800,
+    period_duration_value: 1,
+    period_duration_unit: "day",
+  }).windows[0]
+  assert.equal(w.resetsAt, "2027-01-02T00:00:00+08:00")
+})
+
 test("usageToMagpie over 100% stays over 100%", () => {
   const w = usageToMagpie({ ...LIVE_USAGE_OK, daily_cost_used_usd: 12 }).windows[0]
   assert.equal(w.used, 1200)
@@ -635,8 +668,8 @@ test("recordCost accumulates per account and estimateWindow shapes the usage pay
     assert.equal(est.windows.length, 1)
     const w = est.windows[0]
     assert.equal(w.unit, "pts")
-    assert.equal(w.limit, 10)
-    assert.equal(w.display, "0.000105 / 10 pts")
+    assert.equal(w.limit, 5)
+    assert.equal(w.display, "0.000105 / 5 pts")
     assert.match(est.note, /本地预估/)
     assert.match(est.note, /3 次请求/)
     assert.match(est.note, /Qwen3\.8-27B/)
@@ -666,26 +699,30 @@ test("server quota headers take priority over the local estimate", () => {
     const est = estimateWindow(acct)
     assert.equal(est.windows.length, 1)
     const w = est.windows[0]
-    assert.equal(w.name, "官方剩余（30 天周期总量）")
+    assert.equal(w.name, "官方剩余（30 天接入期总量）")
     assert.equal(w.display, "9.999975 / 10 pts 剩余")
     assert.equal(w.amount, 9.999975)
     assert.equal(w.limit, 10)
     assert.equal(w.unit, "pts")
     assert.equal(w.used, 0.00025)
-    // 响应头里的周期重置时刻（秒）→ 窗口 resetsAt（毫秒），此前只写进 note 文案
-    assert.equal(w.resetsAt, 1797139178 * 1000)
+    // 响应头里的接入期结束时刻（秒）→ runsOutAt（毫秒）+ 到期作废的剩余点数。
+    // TokenLab 的 points 不按周期续满，接入期结束 key 返回 403，不是 resetsAt。
+    assert.equal(w.runsOutAt, 1797139178 * 1000)
+    assert.equal(w.runsOut, 9.999975)
+    assert.equal("resetsAt" in w, false)
     assert.match(est.note, /官方剩余/)
     assert.match(est.note, /x-ratelimit/)
     assert.match(est.note, /本地预估/)
     // 1797139178 → 2026-12-13 05:19 UTC（本地时区显示为 13:19，是 11-13 签发 + 30 天）
     assert.match(est.note, /2026-12-13 05:19 UTC/)
+    assert.match(est.note, /接入期结束/)
   } finally {
     setLedgerDir(null)
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("estimateWindow omits resetsAt when the server reset header is missing", () => {
+test("estimateWindow omits expiry fields when the server reset header is missing", () => {
   const dir = mkdtempSync(join(tmpdir(), "magpie-points-"))
   try {
     setLedgerDir(dir)
@@ -696,9 +733,11 @@ test("estimateWindow omits resetsAt when the server reset header is missing", ()
     })
     assert.equal(recordServerQuotaFromHeaders(acct, headers), true)
     const w = estimateWindow(acct).windows[0]
-    assert.equal(w.name, "官方剩余（30 天周期总量）")
-    // 没抓到重置头就不上报 resetsAt，不编造周期重置时间
+    assert.equal(w.name, "官方剩余（30 天接入期总量）")
+    // 没抓到接入期结束头就不上报到期字段，不编造到期时间
     assert.equal("resetsAt" in w, false)
+    assert.equal("runsOutAt" in w, false)
+    assert.equal("runsOut" in w, false)
   } finally {
     setLedgerDir(null)
     rmSync(dir, { recursive: true, force: true })
@@ -768,11 +807,11 @@ test("lab usage reports the profile error only when no quota window is available
     recordCost(key, "Qwen3.8-27B", 0.000002415)
     const local = await hooks.auth.usage(getAuth)
     assert.equal(local.windows.length, 1)
-    assert.equal(local.windows[0].name, "本地预估已用（30 天 10 pts）")
+    assert.equal(local.windows[0].name, "本地预估已用（30 天 5 pts）")
     assert.equal(local.error, undefined)
     assert.equal("error" in local, false)
 
-    // 服务端响应头真值：窗口照常返回，PR #3 的 resetsAt 映射保留，且不带 error
+    // 服务端响应头真值：窗口照常返回，接入期结束用 runsOutAt/runsOut，且不带 error
     recordServerQuotaFromHeaders(
       key,
       new Headers({
@@ -785,9 +824,11 @@ test("lab usage reports the profile error only when no quota window is available
     const server = await hooks.auth.usage(getAuth)
     assert.equal(server.plan, "AMD Cloud Lab")
     assert.equal(server.windows.length, 1)
-    assert.equal(server.windows[0].name, "官方剩余（30 天周期总量）")
+    assert.equal(server.windows[0].name, "官方剩余（30 天接入期总量）")
     assert.equal(server.windows[0].display, "9.999975 / 10 pts 剩余")
-    assert.equal(server.windows[0].resetsAt, 1797139178 * 1000)
+    assert.equal(server.windows[0].runsOutAt, 1797139178 * 1000)
+    assert.equal(server.windows[0].runsOut, 9.999975)
+    assert.equal("resetsAt" in server.windows[0], false)
     assert.equal(server.error, undefined)
     assert.equal("error" in server, false)
     assert.match(server.note, /官方剩余/)
