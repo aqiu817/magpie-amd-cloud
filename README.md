@@ -16,8 +16,8 @@
 - **插件 → 已安装**：AMD Cloud 卡片（图标、版本），一行供应商一个站点。
 - **供应商行**：`amd-cloud (AMD Cloud, N models)  signed in` / `amd-cloud-lab (AMD Cloud Lab, N models)  signed in`。多把 key 重复登录即多账号。
 - **账号额度卡片 + `magpie quota`**：
-  - `amd-cloud`（国内站）：「点数（24h 滚动）」窗口——已用百分比、`已用 / 上限 pts`、重置倒计时（滚动周期：从本周期首次计费起 24 小时后重置，非固定零点）；账号旁显示组织 ID（`oneclick-org-…`）。
-  - `amd-cloud-lab`（国际站）：无用量 API，额度处显示个人页链接 + **官方剩余**（每个对话响应头都带 `x-ratelimit-remaining-user-budget-usd` 等限流头，插件抓下来显示 `剩余 / 10 pts`——含装插件前消耗的服务端真值，另附周期重置时刻）+ **本地预估已用**（插件从每次响应的 `usage.cost` 自行累计的计数，作为对账参考附在说明里）。**Points 是 30 天接入期的总量（10 pts），不是每日重置**——与国内站完全不同；**续期与逐笔明细（Points history）请到 [TokenLab 个人页](https://notebooks.amd.com/profile)**——续期没有 API，只能网页操作。
+  - `amd-cloud`（国内站）：点数窗口——已用百分比、`已用 / 上限 pts`、重置倒计时。官方 Token Factory 文档写明每日上限按 pts 计、**每天北京时间 0 点（UTC+8）重置**；`/v1/usage` 实测返回 `daily_reset_timezone: "Asia/Shanghai"`、`period_duration_value: 1`、`period_duration_unit: "day"`，当 `daily_reset_at` 为 null（零点后尚未计费）时插件按服务器时区推算下一个本地零点并作为 `resetsAt` 上报；窗口名仍沿用旧文案（按 `window_hours` 标注滚动窗口）。**Token Factory 免费、不消耗积分**；每日上限由账号档位决定（实测两账号均为 5 pts/日）。响应里的 `new_user_campaign_until` 是新用户活动截止（活动期内同样免费），`tf_credits_*` 是另一套开发者积分/兑换字段，不并入每日点数窗口。账号旁显示组织 ID（`oneclick-org-…`）。
+  - `amd-cloud-lab`（国际站）：无用量 API，额度处显示个人页链接 + **官方剩余**（每个对话响应头都带 `x-ratelimit-remaining-user-budget-usd` 等限流头，插件抓下来显示 `剩余 / 上限 pts`——含装插件前消耗的服务端真值；上限以响应头为准，当前新账号是 5 pts，旧账号/早期文档为 10 pts）+ **本地预估已用**（插件从每次响应的 `usage.cost` 自行累计的计数，作为对账参考附在说明里）。**Points 是 30 天接入期的一次性预算，不是每日重置，也不会在期末自动续满**：官方 TokenLab 页写明 Points don't reset daily、接入期结束请求返回 403，可通过 Request more points 向 AMD AI Developer Program 申请更多点数、Extend 只在最后 5 天可申请一次且只延长接入期 15 天不加点数。因此接入期结束时刻用 **`runsOutAt` + `runsOut`（到期作废的剩余点数）** 上报，不用 `resetsAt`。**续期与逐笔明细（Points history）请到 [TokenLab 个人页](https://notebooks.amd.com/profile)**——续期没有 API，只能网页操作。仅当既没有服务端真值也没有本地累计（没有任何可显示窗口）时，插件才返回带个人页链接的 `usage.error`；有窗口时只返回窗口与说明，避免宿主把已有额度的卡片短路成错误提示。
   - 两站都把这套数字叫 **pts（点数）**，官方明示是免费服务的配额计量而非真实费用；国内站 API 字段名叫 `daily_cost_*_usd`，数值与 pts 完全一致（1 pt ≡ 1 名义美元），插件按 pts 口径展示。每个 TokenLab 聊天响应都带 `usage.cost`（本次消耗的 pts，非标字段，实测与目录价逐位吻合；**口径注意：TokenLab 的 `completion_tokens` 已包含 reasoning，计费按 `completion × 输出价`——与国内站 "`completion_tokens` 不含 reasoning、按 `(completion+reasoning) × 输出价`" 的字段语义相反**）——magpie 网关不认识该字段，插件自行记录。
 - **模型选择器 / Agent**：从各站点的 `GET /v1/models` 读取聊天模型。每个站点、每把 API key 在同一插件进程内最多每 60 秒刷新一次，并发查询共用一次刷新。收到 HTTP 429 后，至少等 60 秒或更长的 `Retry-After`；等待期间用上一次成功的目录，没有成功记录时用静态列表。对话与用量查询不受目录冷却影响。
 - **网关 `GET /v1/magpie/quotas`**：暴露同样的额度信息给外部工具。
@@ -52,11 +52,11 @@
    magpie provider test amd-cloud-lab  # 可选：小请求验证
    ```
 
-**Points 生命周期（控制台 FAQ 写死的规则，2026-11-13 实录）**：
+**Points 生命周期（官方 TokenLab 页 2027-01-01 复核 + 2026-11-13 控制台实录）**：
 
-- Points 总量 10 pts，覆盖整个 30 天接入期（本期至 2026-12-13），**用完即停服直到重置**，无付费通道。
-- **Extend by 15 days**：只加接入期不加 points、只能用一次；仅当前周期**最后 5 天内**可申请。
-- **Request more points**：再申请一份 10 points；仅到期前**最后 7 天内**、或剩余 points **≤ 2** 时可申请。
+- **新账号 5 points**（2026-12-16 更新的官方页写 "New accounts start with 5 points"；2026-11-13 时页面/旧文档为 10 pts。实际上限以响应头 `x-ratelimit-limit-user-budget-usd` 为准，当前两账号均为 5）。Points 覆盖整个 30 天接入期（自拿到 key 起算），**不每日重置；用完返回 429，接入期结束返回 403**，无付费通道。
+- **Extend by 15 days**：只加接入期不加 points、只能用一次；仅当前接入期**最后 5 天内**可申请（按钮此前禁用）。
+- **Request more points**：通过 AMD AI Developer Program 申请更多点数（官方页未写固定额度；2026-11-13 控制台实录为再申请 10 points、仅到期前最后 7 天内或剩余 ≤2 pts 时可申请，当前规则以页面为准）。
 - 用量明细（Points by model / Points history）与续期按钮都在[个人页](https://notebooks.amd.com/profile)。
 
 两站可以同时登录、同时使用，模型 id 不冲突。
@@ -98,7 +98,7 @@
 
 **国际站特有约束**（2026-11-13 控制台实录）：
 
-- **Points 是 30 天周期总量**（10 pts），非每日重置；用完停服直到重置，无付费通道。
+- **Points 是 30 天接入期的一次性预算**（当前新账号 5 pts，以响应头为准），非每日重置、期末不会自动续满；用完 429、接入期结束 403，无付费通道。插件以 `runsOutAt`/`runsOut` 上报接入期结束与届时作废的剩余点数。
 - **限速 20 requests per minute**——全账号、按模型计（FAQ 原文），比国内站更紧；并发上限页面未写，插件沿用 8 路并发。
 - **决策模型 Clef/d3/d3-flash 走 `/v1/systemone`**（`state` + `questions` 请求体），不是 chat 模型——插件已过滤，不会出现在模型选择器里。
 - 模型卡片上的「x% used」**不是**本账号用量（含义页面未解释），勿当额度参考。
@@ -116,7 +116,7 @@
 - 限流：每密钥 30 RPM / 8 并发（插件的 `maxConcurrency` 已设为 8），每账户 20 RPM（`/v1/usage` 的 `rpm_limit`），另有滚动周期花费上限；429 带 `Retry-After`，magpie 会自动转移到下一个账号/模型。
 - **单个模型还有自己的共享并发上限**（如 GLM-5.3-Flash 为 32），满了返回 `model_concurrency_rate_limit_exceeded`——换个模型即可，不是你的账号被限。
 - 模型目录外的名字由网关直接 `400` 拒绝，请求不会到后端。
-- **额度端点以实测为准**：文档写的 Platform API `/api/profile/model-usage` 不收 API 密钥（401，仅浏览器会话）；插件实际走 Model API 主机的 `GET /v1/usage`，「每日」实为 24h 滚动周期（`daily_reset_timezone: null`）。
+- **额度端点以实测为准**：文档写的 Platform API `/api/profile/model-usage` 不收 API 密钥（401，仅浏览器会话）；插件实际走 Model API 主机的 `GET /v1/usage`。当前响应为 `daily_reset_timezone: "Asia/Shanghai"`、`period_duration_value: 1`、`period_duration_unit: "day"`，即按北京时间自然日 00:00 重置（与官方 Token Factory 文档一致）；`daily_reset_at` 为空时插件按该时区推算下一个本地零点作为 `resetsAt`。窗口名本次仍按 `window_hours` 的旧文案展示。
 
 ## 故障排查
 
@@ -126,7 +126,7 @@
 | 403 `account_not_verified` | 账户还在审核；过审前不发 key |
 | 401 / 提示重新登录（amd-cloud） | key 无效或已被轮换（控制台重新签发会立刻作废旧 key），重新 `magpie plugin login amd-cloud` |
 | 401（amd-cloud-lab） | **key 随 30 天接入期到期**，或已被 Regenerate：到 [notebooks.amd.com/tokenlab](https://notebooks.amd.com/tokenlab) 重新生成，重新 `magpie plugin login amd-cloud-lab` |
-| lab 请求 402/403 | Points 用尽（30 天周期总量，用完停服）或权限不足：到[个人页](https://notebooks.amd.com/profile)看 Points 余额；到期前最后 7 天（或剩余 ≤2 pts）可申请 more points |
+| lab 请求 402/403 | Points 用尽（30 天接入期总量，用完停服）或权限不足/接入期结束：到[个人页](https://notebooks.amd.com/profile)看 Points 余额；可 Request more points，或在最后 5 天申请一次 Extend 延长接入期 15 天（不加点数） |
 | 频繁 429 | 先看 `code`：`model_concurrency_rate_limit_exceeded` = 该模型共享并发满，换个模型；`token_*`/`ip_*` = 密钥或 IP 的 RPM/并发限制；给供应商配置多个账号（多把 key）可让 magpie 分流 |
 | 模型调用报 `Requested model … not supported` | 模型名不在共享目录里；`magpie plugin` 里看本插件实际拉到的列表 |
 

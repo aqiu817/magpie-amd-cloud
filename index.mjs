@@ -10,9 +10,11 @@
 // （Authorization: Bearer …），我们只额外改写 User-Agent。
 //
 // 两站差异：
-//   国内站：额度走 Model API 主机的 /v1/usage（滚动 24h 花费窗口，pts 点数口径）。
+//   国内站：额度走 Model API 主机的 /v1/usage（按服务器时区每日重置，pts 点数口径；
+//          旧响应无时区时才是滚动 window_hours 窗口）。
 //   国际站：key 在 notebooks.amd.com/tokenlab 手动签发、30 天有效；无用量查询端点
-//          （/v1/usage 等 2026-11-13 实测 404），额度只在控制台显示。
+//          （/v1/usage 等 2026-11-13 实测 404），额度只在控制台显示。Points 是
+//          30 天接入期的一次性预算，不每日重置、期末不自动续满。
 
 import {
   MODEL_API_BASE,
@@ -193,7 +195,8 @@ export const AmdCloudPlugin = makePlugin({
   name: "AMD Cloud",
   base: MODEL_API_BASE,
   fallbacks: FALLBACK_MODELS,
-  // 国内站额度：滚动 24h 花费窗口（pts 口径），来自 Model API 主机的 /v1/usage。
+  // 国内站额度：按 daily_reset_timezone 每日重置的 pts 窗口（旧响应无时区时为滚动窗口），
+  // 来自 Model API 主机的 /v1/usage。
   async usage(getAuth) {
     const auth = await getAuth()
     if (auth?.type !== "api") return { error: "尚未登录 AMD Cloud", windows: [] }
@@ -221,7 +224,8 @@ export const AmdCloudLabPlugin = makePlugin({
   fallbacks: LAB_FALLBACK_MODELS,
   keyPlaceholder: "tl-…",
   makeFetch: labFetch,
-  // 国际站没有用量端点（/v1/usage 404）；points 是 30 天周期总量（非每日重置）。
+  // 国际站没有用量端点（/v1/usage 404）；points 是 30 天接入期的一次性预算
+  // （非每日重置、期末不自动续满，接入期结束 key 返回 403）。
   // 窗口优先服务端真值（响应头 x-ratelimit，含装插件前消耗）；本地预估是对账参考。
   // 用量已经官方显示，error 里只保留网页专属的事：续期与逐笔明细（Points history）。
   async usage(getAuth) {
@@ -230,9 +234,11 @@ export const AmdCloudLabPlugin = makePlugin({
       return { plan: "AMD Cloud Lab", error: "尚未登录 AMD Cloud Lab", windows: [] }
     }
     const est = estimateWindow(auth.key ?? auth.accountId ?? "default")
-    return {
-      ...est,
-      error: `Points（30 天周期总量）续期与逐笔明细请到个人页：${LAB_PROFILE_URL}`,
+    // 宿主遇到 usage.error 会直接短路成红框，即使 windows 已有值也不渲染。
+    // 仅在无可显示窗口时给出个人页指引；有窗口时展示 Points 数值。
+    if (!est.windows?.length) {
+      return { ...est, error: `Points（30 天接入期总量）续期与逐笔明细请到个人页：${LAB_PROFILE_URL}` }
     }
+    return est
   },
 })
